@@ -48,8 +48,38 @@ NGINX_CONF=/etc/nginx/conf.d/throwaway-browser.conf
 TLS=$DATA/tls
 CHROME_DEB=https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
 
-say()  { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
-die()  { printf '\033[1;31mError:\033[0m %s\n' "$*" >&2; exit 1; }
+# Each step shows a spinning dot with its message; the next step (or the end) turns it into a
+# green tick. Without a terminal (a pipe, a log) it prints plain "==>" lines instead.
+SPIN_PID=""; SPIN_MSG=""
+spin_run() {
+  SPIN_MSG=$1
+  if [ -t 1 ]; then
+    printf '\033[?25l'
+    ( while :; do
+        for f in ⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏; do printf '\r\033[K\033[1;36m%s\033[0m %s' "$f" "$1"; sleep 0.1; done
+      done ) &
+    SPIN_PID=$!
+  else
+    printf '\033[1;36m==>\033[0m %s\n' "$1"
+  fi
+}
+# spin_end ok|fail|quiet: stop the spinner; ok and fail leave a tick or a cross behind.
+spin_end() {
+  if [ -n "$SPIN_PID" ]; then
+    { kill "$SPIN_PID"; wait "$SPIN_PID"; } 2>/dev/null || true
+    SPIN_PID=""
+    printf '\r\033[K\033[?25h'
+    case "${1:-ok}" in
+      ok)   printf '\033[1;32m✔\033[0m %s\n' "$SPIN_MSG" ;;
+      fail) printf '\033[1;31m✘\033[0m %s\n' "$SPIN_MSG" ;;
+    esac
+  fi
+  SPIN_MSG=""
+}
+say()  { spin_end ok; spin_run "$*"; }
+die()  { spin_end fail; printf '\033[1;31mError:\033[0m %s\n' "$*" >&2; exit 1; }
+trap 'rc=$?; [ "$rc" -ne 0 ] && spin_end fail || spin_end ok; exit $rc' EXIT
+trap 'exit 130' INT TERM
 
 [ "$(id -u)" = 0 ] || die "run as root"
 
@@ -77,10 +107,10 @@ if command -v pct >/dev/null && [ -d /etc/pve ]; then
     TSTORE=$(pvesm status -content vztmpl 2>/dev/null | awk 'NR>1 && $3=="active"{print $1}' | head -1)
     [ -n "$TSTORE" ] || die "no storage can hold templates"
     say "Downloading the Debian 12 template"
-    pveam update >/dev/null
+    pveam update >/dev/null 2>&1
     T=$(pveam available --section system | awk '{print $2}' | grep -E '^debian-12-standard_' | sort -V | tail -1)
     [ -n "$T" ] || die "could not find a Debian 12 template to download"
-    pveam download "$TSTORE" "$T" >/dev/null
+    pveam download "$TSTORE" "$T" >/dev/null 2>&1
     TMPL="$TSTORE:vztmpl/$T"
   fi
 
@@ -97,7 +127,7 @@ if command -v pct >/dev/null && [ -d /etc/pve ]; then
   until pct exec "$CTID" -- getent hosts deb.debian.org >/dev/null 2>&1; do
     WAITED=$((SECONDS - START))
     [ "$WAITED" -ge 900 ] && die "LXC $CTID has no internet after 15 minutes (DHCP on $BRIDGE?). Remove it: pct stop $CTID && pct destroy $CTID"
-    if [ "$WAITED" -ge "$NEXT" ]; then say "Still waiting ($((WAITED / 60)) min)"; NEXT=$((NEXT + 60)); fi
+    if [ "$WAITED" -ge "$NEXT" ]; then spin_end quiet; spin_run "Waiting for the network (still going, $((WAITED / 60)) min)"; NEXT=$((NEXT + 60)); fi
     sleep 5
   done
 
@@ -110,6 +140,7 @@ if command -v pct >/dev/null && [ -d /etc/pve ]; then
   rm -f "$TMP"
 
   TZ_HOST=${BROWSER_TZ:-$(cat /etc/timezone 2>/dev/null || timedatectl show -p Timezone --value 2>/dev/null || echo UTC)}
+  spin_end ok
   pct exec "$CTID" -- env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     HOME=/root LANG=C.UTF-8 TERM=xterm \
     BROWSER_USER="${BROWSER_USER:-}" BROWSER_PASS="${BROWSER_PASS:-}" BROWSER_DNS="${BROWSER_DNS:-}" \
@@ -466,6 +497,7 @@ fi
 umask 077
 printf 'URL: %s\nUser: %s\nPassword: %s\n' "$URL" "$USER_NAME" "$PASS" > "$INFO"
 
+spin_end ok
 cat <<EOF
 
   Throwaway browser is ready
