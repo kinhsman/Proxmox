@@ -47,13 +47,13 @@
    ```
 
 # Throwaway browser in a Debian LXC
-A full Chromium you open from any other browser, with a normal web login page (not the browser's built-in popup), so your password manager can fill it. Handy for testing a site from another network (for example, through a hotel or VPN exit). Closing the last tab reopens Chromium instead of leaving a black screen.
+A full Chromium you open from any other browser, with a web login page that asks for one token (or a login link with the token in it). Handy for testing a site from another network (for example, through a hotel or VPN exit). Closing the last tab reopens Chromium instead of leaving a black screen.
 
-Run in the Proxmox host shell. It makes a new Debian LXC (2 cores, 2 GB RAM, 10 GB disk, DHCP on vmbr0), sets it up, and prints the URL, user and password:
+Run in the Proxmox host shell. It makes a new Debian LXC (2 cores, 2 GB RAM, 10 GB disk, DHCP on vmbr0), sets it up, and prints the URL, token and login link:
    ```
    bash -c "$(curl -fsSL https://raw.githubusercontent.com/kinhsman/Proxmox/main/scripts/throwaway-browser.sh)"
    ```
-   Options: `BROWSER_USER=me BROWSER_PASS=secret BROWSER_DNS=10.0.0.1 BROWSER_CTID=150 BROWSER_BRIDGE=vmbr1 bash -c "$(curl -fsSL ...)"`
+   Options: `BROWSER_TOKEN=my-long-token BROWSER_DNS=10.0.0.1 BROWSER_CTID=150 BROWSER_BRIDGE=vmbr1 bash -c "$(curl -fsSL ...)"`
 
    Remove it: `pct stop <CTID> && pct destroy <CTID>`
 
@@ -63,6 +63,6 @@ Run in the Proxmox host shell. It makes a new Debian LXC (2 cores, 2 GB RAM, 10 
 
    It stays signed in like a regular PC: logins and tabs come back after the browser or the LXC restarts.
 
-   Forgot the login? Open the LXC's Console in Proxmox: it logs in as root by itself and shows the URL, user and password.
+   Forgot the login? Open the LXC's Console in Proxmox: it logs in as root by itself and shows the URL, token and login link.
 
 Already have a Debian LXC? Turn nesting on from the host (`pct set <CTID> --features nesting=1,keyctl=1 && pct reboot <CTID>`), then run the same command inside it as root (`apt-get install -y curl` first on a bare template). Remove it from inside with `bash -c "$(curl -fsSL ...)" -- uninstall`.

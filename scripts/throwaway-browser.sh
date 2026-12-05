@@ -1,21 +1,20 @@
 #!/bin/bash
-# Throwaway browser: a full Chromium you open from any other browser, with a login.
-# The login is a normal web form (nginx + a small Python check), not the browser's own popup,
-# so a password manager can fill it. Chromium itself listens only on this box's loopback.
+# Throwaway browser: a full Chromium you open from any other browser, with a token login.
+# The login is a normal web page (nginx + a small Python check), not the browser's own popup:
+# paste the token, or open the login link. Chromium itself listens only on this box's loopback.
 #
 # Run it in the Proxmox host shell: it makes a new Debian LXC, sets it all up inside, and prints
-# the URL, user and password. Run it inside an existing Debian LXC or box: it sets up that box.
-# Every shell login shows the URL and login again. In an LXC it made, the Proxmox Console logs
-# in as root by itself, and its Notes show the URL and login.
+# the URL and token. Run it inside an existing Debian LXC or box: it sets up that box.
+# Every shell login shows the URL and token again. In an LXC it made, the Proxmox Console logs
+# in as root by itself, and its Notes show the URL and token.
 #
 #   Install:    bash -c "$(curl -fsSL https://raw.githubusercontent.com/kinhsman/Proxmox/main/scripts/throwaway-browser.sh)"
-#   Options:    BROWSER_USER=me BROWSER_PASS=secret BROWSER_DNS=10.0.0.1 bash -c "$(curl -fsSL https://raw.githubusercontent.com/kinhsman/Proxmox/main/scripts/throwaway-browser.sh)"
+#   Options:    BROWSER_TOKEN=my-long-secret BROWSER_DNS=10.0.0.1 bash -c "$(curl -fsSL https://raw.githubusercontent.com/kinhsman/Proxmox/main/scripts/throwaway-browser.sh)"
 #   Remove:     on Proxmox: pct stop <CTID> && pct destroy <CTID>
 #               inside a box: bash -c "$(curl -fsSL https://raw.githubusercontent.com/kinhsman/Proxmox/main/scripts/throwaway-browser.sh)" -- uninstall
 #
 # Options (all optional):
-#   BROWSER_USER     login name            (default: user)
-#   BROWSER_PASS     login password        (default: random; a re-run keeps the saved one)
+#   BROWSER_TOKEN    login token           (default: random; a re-run keeps the saved one)
 #   BROWSER_DNS      DNS server to use     (default: whatever the box uses)
 #   BROWSER_TZ       time zone             (default: this box's)
 #   BROWSER_PORT     HTTPS port            (default: 3001)
@@ -143,17 +142,16 @@ if command -v pct >/dev/null && [ -d /etc/pve ]; then
   spin_end ok
   pct exec "$CTID" -- env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     HOME=/root LANG=C.UTF-8 TERM=xterm \
-    BROWSER_USER="${BROWSER_USER:-}" BROWSER_PASS="${BROWSER_PASS:-}" BROWSER_DNS="${BROWSER_DNS:-}" \
+    BROWSER_TOKEN="${BROWSER_TOKEN:-}" BROWSER_DNS="${BROWSER_DNS:-}" \
     BROWSER_TZ="$TZ_HOST" BROWSER_PORT="${BROWSER_PORT:-}" BROWSER_WIDEVINE="${BROWSER_WIDEVINE:-}" BROWSER_IN_LXC="$CTID" \
     bash /root/throwaway-browser.sh
 
   # The LXC's Notes (its Summary page) show the URL and login too.
   LOGIN=$(pct exec "$CTID" -- cat "$INFO" 2>/dev/null || true)
   L_URL=$(printf '%s\n' "$LOGIN" | sed -n 's/^URL: *//p')
-  L_USER=$(printf '%s\n' "$LOGIN" | sed -n 's/^User: *//p')
-  L_PASS=$(printf '%s\n' "$LOGIN" | sed -n 's/^Password: *//p')
-  [ -n "$L_URL" ] && pct set "$CTID" --description "$(printf 'URL: [%s](%s)\n\nUser: `%s`\n\nPassword: `%s`\n\nRemove: `pct stop %s && pct destroy %s`\n' \
-    "$L_URL" "$L_URL" "$L_USER" "$L_PASS" "$CTID" "$CTID")"
+  L_TOKEN=$(printf '%s\n' "$LOGIN" | sed -n 's/^Token: *//p')
+  [ -n "$L_URL" ] && pct set "$CTID" --description "$(printf 'URL: [%s](%s)\n\nToken: `%s`\n\nLogin link: [open](%stb-login?token=%s)\n\nRemove: `pct stop %s && pct destroy %s`\n' \
+    "$L_URL" "$L_URL" "$L_TOKEN" "$L_URL" "$L_TOKEN" "$CTID" "$CTID")"
   exit 0
 fi
 
@@ -198,15 +196,11 @@ if ! command -v nginx >/dev/null || ! command -v python3 >/dev/null || ! command
   apt-get install -y -qq nginx-light python3-minimal openssl >/dev/null
 fi
 
-# 2. Login (a re-run keeps the saved password unless a new one is given)
-USER_NAME=${BROWSER_USER:-}
-PASS=${BROWSER_PASS:-}
-if [ -f "$INFO" ]; then
-  [ -n "$USER_NAME" ] || USER_NAME=$(sed -n 's/^User: *//p' "$INFO")
-  [ -n "$PASS" ] || PASS=$(sed -n 's/^Password: *//p' "$INFO")
-fi
-USER_NAME=${USER_NAME:-user}
-PASS=${PASS:-$(openssl rand -base64 18 | tr -dc 'A-Za-z0-9' | head -c 14)}
+# 2. Login token (a re-run keeps the saved one unless a new one is given)
+TOKEN=${BROWSER_TOKEN:-}
+if [ -f "$INFO" ] && [ -z "$TOKEN" ]; then TOKEN=$(sed -n 's/^Token: *//p' "$INFO"); fi
+TOKEN=${TOKEN:-$(openssl rand -hex 16)}
+case "$TOKEN" in *[!A-Za-z0-9._~-]*) die "BROWSER_TOKEN may only use letters, digits and . _ ~ -";; esac
 PORT=${BROWSER_PORT:-3001}; [ -n "$PORT" ] || PORT=3001
 TZ_NAME=${BROWSER_TZ:-$(cat /etc/timezone 2>/dev/null || timedatectl show -p Timezone --value 2>/dev/null || echo UTC)}
 case "$PORT" in 3000|3002) die "BROWSER_PORT can not be $PORT (used inside this box)";; esac
@@ -270,36 +264,36 @@ docker run -d --name "$NAME" \
 #     nginx (https, the port people open) sends anyone without the login cookie to a login form.
 mkdir -p "$DATA" "$TLS"
 [ -f "$DATA/secret" ] || ( umask 077; openssl rand -hex 32 > "$DATA/secret" )
-( umask 077; printf 'GATE_USER=%s\nGATE_PASS=%s\n' "$USER_NAME" "$PASS" > "$GATE_ENV" )
+( umask 077; printf 'GATE_TOKEN=%s\n' "$TOKEN" > "$GATE_ENV" )
 [ -f "$TLS/cert.pem" ] || openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=$NAME" \
   -keyout "$TLS/key.pem" -out "$TLS/cert.pem" >/dev/null 2>&1
 
 cat > "$GATE" <<'PYEOF'
 #!/usr/bin/env python3
-# Login form for the throwaway browser. nginx asks /check on every request; a good login sets a cookie.
+# Token login for the throwaway browser. nginx asks /check on every request; a good token sets a cookie.
+# The token can be typed into the form or sent as /tb-login?token=... (the login link).
 import hashlib, hmac, html, os, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 
 D = os.path.dirname(os.path.abspath(__file__))
 SECRET = open(os.path.join(D, "secret"), "rb").read().strip()
 ENV = dict(l.rstrip("\n").split("=", 1) for l in open(os.path.join(D, "login-gate.env")) if "=" in l)
-USER, PASS = ENV["GATE_USER"], ENV["GATE_PASS"]
+LOGIN_TOKEN = ENV["GATE_TOKEN"]
 COOKIE, MAXAGE = "tb_login", 30 * 86400
-TOKEN = hmac.new(SECRET, ("login:" + USER + ":" + PASS).encode(), hashlib.sha256).hexdigest()
+CK = hmac.new(SECRET, ("login:" + LOGIN_TOKEN).encode(), hashlib.sha256).hexdigest()
 FAILS = {}
 
 PAGE = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Throwaway browser</title><style>
 body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#14161a;color:#e8e8e8;font:16px system-ui,sans-serif}
-form{background:#1e2127;padding:28px;border-radius:10px;width:300px;box-shadow:0 4px 24px #0006}
+form{background:#1e2127;padding:28px;border-radius:10px;width:320px;box-shadow:0 4px 24px #0006}
 h1{font-size:20px;margin:0 0 18px}label{display:block;font-size:13px;margin:12px 0 4px;color:#aab}
 input{box-sizing:border-box;width:100%%;padding:10px;border:1px solid #3a3f4a;border-radius:6px;background:#14161a;color:#fff;font-size:16px}
 button{margin-top:18px;width:100%%;padding:11px;border:0;border-radius:6px;background:#2d8cff;color:#fff;font-size:16px;cursor:pointer}
 .e{color:#ff7b7b;font-size:14px;margin-top:12px}</style></head><body>
 <form method="post" action="/tb-login" autocomplete="on"><h1>Throwaway browser</h1>
-<label for="username">User</label><input id="username" name="username" type="text" autocomplete="username" autocapitalize="off" autofocus required>
-<label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required>
+<label for="token">Token</label><input id="token" name="token" type="password" autocomplete="current-password" autocapitalize="off" autofocus required>
 %s<button type="submit">Sign in</button></form></body></html>"""
 
 
@@ -318,7 +312,7 @@ class H(BaseHTTPRequestHandler):
     def _cookie_ok(self):
         for part in self.headers.get("Cookie", "").split(";"):
             k, _, v = part.strip().partition("=")
-            if k == COOKIE and hmac.compare_digest(v, TOKEN):
+            if k == COOKIE and hmac.compare_digest(v, CK):
                 return True
         return False
 
@@ -327,29 +321,35 @@ class H(BaseHTTPRequestHandler):
         self._send(200, (PAGE % msg).encode(),
                    [("Content-Type", "text/html; charset=utf-8"), ("Cache-Control", "no-store")])
 
+    def _try(self, tok):
+        """Check a token; on success send the cookie and go to the browser, else show the form."""
+        ip = self.headers.get("X-Real-IP", "")
+        fails = [t for t in FAILS.get(ip, []) if time.time() - t < 300]
+        if len(fails) >= 5:
+            return self._form("Too many tries. Wait a few minutes.")
+        if not hmac.compare_digest(tok.encode(), LOGIN_TOKEN.encode()):
+            FAILS[ip] = fails + [time.time()]
+            time.sleep(1)
+            return self._form("Wrong token.")
+        FAILS.pop(ip, None)
+        self._send(303, headers=[("Location", "/"), ("Cache-Control", "no-store"), ("Set-Cookie",
+                   "%s=%s; Max-Age=%d; Path=/; HttpOnly; Secure; SameSite=Lax" % (COOKIE, CK, MAXAGE))])
+
     def do_GET(self):
-        if self.path == "/check":
+        u = urlsplit(self.path)
+        if u.path == "/check":
             return self._send(204 if self._cookie_ok() else 401)
         if self._cookie_ok():
             return self._send(303, headers=[("Location", "/")])
+        tok = parse_qs(u.query).get("token", [""])[0]
+        if tok:
+            return self._try(tok)
         self._form()
 
     def do_POST(self):
         n = min(int(self.headers.get("Content-Length") or 0), 4096)
         f = parse_qs(self.rfile.read(n).decode(errors="replace"))
-        ip = self.headers.get("X-Real-IP", "")
-        fails = [t for t in FAILS.get(ip, []) if time.time() - t < 300]
-        if len(fails) >= 5:
-            return self._form("Too many tries. Wait a few minutes.")
-        u, p = f.get("username", [""])[0], f.get("password", [""])[0]
-        ok = hmac.compare_digest(u.encode(), USER.encode()) & hmac.compare_digest(p.encode(), PASS.encode())
-        if not ok:
-            FAILS[ip] = fails + [time.time()]
-            time.sleep(1)
-            return self._form("Wrong user or password.")
-        FAILS.pop(ip, None)
-        self._send(303, headers=[("Location", "/"), ("Set-Cookie",
-                   "%s=%s; Max-Age=%d; Path=/; HttpOnly; Secure; SameSite=Lax" % (COOKIE, TOKEN, MAXAGE))])
+        self._try(f.get("token", [""])[0].strip())
 
 
 ThreadingHTTPServer(("127.0.0.1", 3002), H).serve_forever()
@@ -410,23 +410,24 @@ systemctl restart browser-login
 systemctl reload nginx 2>/dev/null || systemctl restart nginx
 
 # 4. Watchdog: closing the last tab quits Chromium and the screen goes black, so reopen it.
-#    It must start on the window manager's own display; the other one is the raw screen,
-#    and a window there comes up with no address bar.
+#    The image has no window manager process to watch, so look for Chromium itself and start it
+#    on the screen's Wayland socket once selkies is ready.
 cat > "$WATCHDOG" <<EOF
 #!/bin/sh
 C=$NAME
+MISS=0
 while true; do
   sleep 2
-  docker ps -q -f name=^\$C\$ | grep -q . || continue
-  docker exec \$C pgrep -f /usr/lib/chromium/chromium >/dev/null && continue
-  LP=\$(pgrep -x labwc | head -1); [ -n "\$LP" ] || continue
-  PARENT=\$(tr '\0' '\n' < /proc/\$LP/environ | sed -n 's/^WAYLAND_DISPLAY=//p')
-  WD=\$(docker exec \$C sh -c 'ls /config/.XDG 2>/dev/null' | grep -E '^wayland-[0-9]+\$' | grep -vx "\$PARENT" | head -1)
-  [ -n "\$WD" ] || continue
-  sleep 1
-  docker exec \$C pgrep -f /usr/lib/chromium/chromium >/dev/null && continue
-  docker exec -d -u abc -e HOME=/config -e DISPLAY=:1 -e PIXELFLUX_WAYLAND=true \\
-    -e WAYLAND_DISPLAY=\$WD -e XDG_RUNTIME_DIR=/config/.XDG \$C wrapped-chromium --hide-crash-restore-bubble
+  docker ps -q -f name=^\$C\$ | grep -q . || { MISS=0; continue; }
+  docker exec \$C pgrep -f /usr/lib/chromium/chromium >/dev/null && { MISS=0; continue; }
+  # the screen is ready once selkies is up and has made its Wayland socket
+  docker exec \$C sh -c 'test -S /config/.XDG/wayland-0 && pgrep -x selkies >/dev/null' || { MISS=0; continue; }
+  MISS=\$((MISS + 1))
+  [ \$MISS -ge 3 ] || continue
+  MISS=0
+  docker exec -d -u abc -e HOME=/config -e DISPLAY=:0 -e PIXELFLUX_WAYLAND=true \\
+    -e WAYLAND_DISPLAY=wayland-0 -e XDG_RUNTIME_DIR=/config/.XDG \\
+    -e DBUS_SESSION_BUS_ADDRESS=unix:path=/config/.XDG/bus \$C wrapped-chromium --hide-crash-restore-bubble
   logger -t $NAME "reopened chromium"
   sleep 5
 done
@@ -458,20 +459,19 @@ done
 [ "$code" = 200 ] || die "the browser did not come up; see: docker logs $NAME"
 [ "$page" = 200 ] || die "the login page did not come up; see: systemctl status browser-login nginx"
 
-# 6. Welcome screen: every login shell shows the URL and login (read fresh, so a new IP shows).
+# 6. Welcome screen: every login shell shows the URL and token (read fresh, so a new IP shows).
 cat > "$WELCOME" <<EOF
 # Throwaway browser login, shown at every shell login. Added by throwaway-browser.sh.
 case \$- in *i*) ;; *) return 0 2>/dev/null || exit 0 ;; esac
 [ -r $INFO ] || return 0 2>/dev/null || exit 0
 _tb_ip=\$(hostname -I 2>/dev/null | awk '{print \$1}')
-_tb_user=\$(sed -n 's/^User: *//p' $INFO)
-_tb_pass=\$(sed -n 's/^Password: *//p' $INFO)
+_tb_token=\$(sed -n 's/^Token: *//p' $INFO)
 _tb_state=\$(docker inspect -f '{{.State.Status}}' $NAME 2>/dev/null || echo "not found")
 printf '\n  \033[1;36mThrowaway browser\033[0m (%s)\n' "\$_tb_state"
 printf '  \033[33mURL:\033[0m       \033[1;32mhttps://%s:$PORT/\033[0m\n' "\${_tb_ip:-<this-box-ip>}"
-printf '  \033[33mUser:\033[0m      \033[1;32m%s\033[0m\n' "\$_tb_user"
-printf '  \033[33mPassword:\033[0m  \033[1;32m%s\033[0m\n\n' "\$_tb_pass"
-unset _tb_ip _tb_user _tb_pass _tb_state
+printf '  \033[33mToken:\033[0m     \033[1;32m%s\033[0m\n' "\$_tb_token"
+printf '  \033[33mLogin link:\033[0m \033[1;32mhttps://%s:$PORT/tb-login?token=%s\033[0m\n\n' "\${_tb_ip:-<this-box-ip>}" "\$_tb_token"
+unset _tb_ip _tb_token _tb_state
 EOF
 chmod 644 "$WELCOME"
 
@@ -495,16 +495,16 @@ else
   REMOVE="bash -c \"\$(curl -fsSL $SCRIPT_URL)\" -- uninstall"
 fi
 umask 077
-printf 'URL: %s\nUser: %s\nPassword: %s\n' "$URL" "$USER_NAME" "$PASS" > "$INFO"
+printf 'URL: %s\nToken: %s\n' "$URL" "$TOKEN" > "$INFO"
 
 spin_end ok
 cat <<EOF
 
   Throwaway browser is ready
 
-  URL:       $URL
-  User:      $USER_NAME
-  Password:  $PASS
+  URL:         $URL
+  Token:       $TOKEN
+  Login link:  ${URL}tb-login?token=$TOKEN
 
   Your browser will warn about the certificate the first time: click Advanced, then Proceed.
   Saved to $INFO
