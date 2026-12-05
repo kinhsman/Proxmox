@@ -1,5 +1,7 @@
 #!/bin/bash
 # Throwaway browser: a full Chromium you open from any other browser, with a login.
+# The login is a normal web form (nginx + a small Python check), not the browser's own popup,
+# so a password manager can fill it. Chromium itself listens only on this box's loopback.
 #
 # Run it in the Proxmox host shell: it makes a new Debian LXC, sets it all up inside, and prints
 # the URL, user and password. Run it inside an existing Debian LXC or box: it sets up that box.
@@ -39,6 +41,11 @@ AUTOLOGIN=/etc/systemd/system/container-getty@1.service.d/autologin.conf
 DATA=/opt/throwaway-browser
 WIDEVINE=$DATA/WidevineCdm
 POLICIES=$DATA/policies
+GATE=$DATA/login-gate.py
+GATE_ENV=$DATA/login-gate.env
+GATE_UNIT=/etc/systemd/system/browser-login.service
+NGINX_CONF=/etc/nginx/conf.d/throwaway-browser.conf
+TLS=$DATA/tls
 CHROME_DEB=https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
 
 say()  { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
@@ -121,15 +128,16 @@ fi
 
 if [ "${1:-}" = uninstall ]; then
   say "Removing the throwaway browser"
-  systemctl disable --now browser-watchdog 2>/dev/null || true
-  rm -f "$WATCHDOG" "$UNIT" "$WELCOME"; systemctl daemon-reload 2>/dev/null || true
+  systemctl disable --now browser-watchdog browser-login 2>/dev/null || true
+  rm -f "$WATCHDOG" "$UNIT" "$GATE_UNIT" "$WELCOME" "$NGINX_CONF"; systemctl daemon-reload 2>/dev/null || true
+  systemctl reload nginx 2>/dev/null || true
   if command -v docker >/dev/null; then
     docker rm -f "$NAME" >/dev/null 2>&1 || true
     docker volume rm "$NAME-config" >/dev/null 2>&1 || true
     docker image rm "$IMAGE" >/dev/null 2>&1 || true
   fi
   rm -f "$INFO"; rm -rf "$DATA"
-  say "Done. Docker itself is left installed (apt purge docker.io to remove it)."
+  say "Done. Docker and nginx are left installed (apt purge docker.io nginx-light to remove them)."
   exit 0
 fi
 
@@ -150,6 +158,15 @@ if ! docker info >/dev/null 2>&1; then
 then run this again."
 fi
 
+# Login page: nginx serves the browser over https and shows a normal web login form (so a
+# password manager can fill it); a tiny Python service checks the password.
+if ! command -v nginx >/dev/null || ! command -v python3 >/dev/null || ! command -v openssl >/dev/null; then
+  say "Installing nginx and python3"
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq
+  apt-get install -y -qq nginx-light python3-minimal openssl >/dev/null
+fi
+
 # 2. Login (a re-run keeps the saved password unless a new one is given)
 USER_NAME=${BROWSER_USER:-}
 PASS=${BROWSER_PASS:-}
@@ -161,6 +178,7 @@ USER_NAME=${USER_NAME:-user}
 PASS=${PASS:-$(openssl rand -base64 18 | tr -dc 'A-Za-z0-9' | head -c 14)}
 PORT=${BROWSER_PORT:-3001}; [ -n "$PORT" ] || PORT=3001
 TZ_NAME=${BROWSER_TZ:-$(cat /etc/timezone 2>/dev/null || timedatectl show -p Timezone --value 2>/dev/null || echo UTC)}
+case "$PORT" in 3000|3002) die "BROWSER_PORT can not be $PORT (used inside this box)";; esac
 DNS_ARGS=()
 [ -n "${BROWSER_DNS:-}" ] && DNS_ARGS=(--dns "$BROWSER_DNS")
 
@@ -209,14 +227,156 @@ docker run -d --name "$NAME" \
   --shm-size 1g \
   "${DNS_ARGS[@]}" \
   -e TZ="$TZ_NAME" -e PUID=1000 -e PGID=1000 \
-  -e CUSTOM_USER="$USER_NAME" -e PASSWORD="$PASS" \
   -e TITLE="Throwaway browser" \
   -e CHROME_CLI="--hide-crash-restore-bubble" \
-  -p "$PORT":3001 \
+  -p 127.0.0.1:3000:3000 \
   -v "$NAME-config":/config \
   "${WV_ARGS[@]}" \
   -v "$POLICIES":/etc/chromium/policies/managed:ro \
   "$IMAGE" >/dev/null
+
+# 3b. Login gate: the browser itself has no password now and is only reachable from this box.
+#     nginx (https, the port people open) sends anyone without the login cookie to a login form.
+mkdir -p "$DATA" "$TLS"
+[ -f "$DATA/secret" ] || ( umask 077; openssl rand -hex 32 > "$DATA/secret" )
+( umask 077; printf 'GATE_USER=%s\nGATE_PASS=%s\n' "$USER_NAME" "$PASS" > "$GATE_ENV" )
+[ -f "$TLS/cert.pem" ] || openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=$NAME" \
+  -keyout "$TLS/key.pem" -out "$TLS/cert.pem" >/dev/null 2>&1
+
+cat > "$GATE" <<'PYEOF'
+#!/usr/bin/env python3
+# Login form for the throwaway browser. nginx asks /check on every request; a good login sets a cookie.
+import hashlib, hmac, html, os, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs
+
+D = os.path.dirname(os.path.abspath(__file__))
+SECRET = open(os.path.join(D, "secret"), "rb").read().strip()
+ENV = dict(l.rstrip("\n").split("=", 1) for l in open(os.path.join(D, "login-gate.env")) if "=" in l)
+USER, PASS = ENV["GATE_USER"], ENV["GATE_PASS"]
+COOKIE, MAXAGE = "tb_login", 30 * 86400
+TOKEN = hmac.new(SECRET, ("login:" + USER + ":" + PASS).encode(), hashlib.sha256).hexdigest()
+FAILS = {}
+
+PAGE = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Throwaway browser</title><style>
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#14161a;color:#e8e8e8;font:16px system-ui,sans-serif}
+form{background:#1e2127;padding:28px;border-radius:10px;width:300px;box-shadow:0 4px 24px #0006}
+h1{font-size:20px;margin:0 0 18px}label{display:block;font-size:13px;margin:12px 0 4px;color:#aab}
+input{box-sizing:border-box;width:100%%;padding:10px;border:1px solid #3a3f4a;border-radius:6px;background:#14161a;color:#fff;font-size:16px}
+button{margin-top:18px;width:100%%;padding:11px;border:0;border-radius:6px;background:#2d8cff;color:#fff;font-size:16px;cursor:pointer}
+.e{color:#ff7b7b;font-size:14px;margin-top:12px}</style></head><body>
+<form method="post" action="/tb-login" autocomplete="on"><h1>Throwaway browser</h1>
+<label for="username">User</label><input id="username" name="username" type="text" autocomplete="username" autocapitalize="off" autofocus required>
+<label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required>
+%s<button type="submit">Sign in</button></form></body></html>"""
+
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, body=b"", headers=()):
+        self.send_response(code)
+        for k, v in headers:
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _cookie_ok(self):
+        for part in self.headers.get("Cookie", "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == COOKIE and hmac.compare_digest(v, TOKEN):
+                return True
+        return False
+
+    def _form(self, err=""):
+        msg = '<div class="e">%s</div>' % html.escape(err) if err else ""
+        self._send(200, (PAGE % msg).encode(),
+                   [("Content-Type", "text/html; charset=utf-8"), ("Cache-Control", "no-store")])
+
+    def do_GET(self):
+        if self.path == "/check":
+            return self._send(204 if self._cookie_ok() else 401)
+        if self._cookie_ok():
+            return self._send(303, headers=[("Location", "/")])
+        self._form()
+
+    def do_POST(self):
+        n = min(int(self.headers.get("Content-Length") or 0), 4096)
+        f = parse_qs(self.rfile.read(n).decode(errors="replace"))
+        ip = self.headers.get("X-Real-IP", "")
+        fails = [t for t in FAILS.get(ip, []) if time.time() - t < 300]
+        if len(fails) >= 5:
+            return self._form("Too many tries. Wait a few minutes.")
+        u, p = f.get("username", [""])[0], f.get("password", [""])[0]
+        ok = hmac.compare_digest(u.encode(), USER.encode()) & hmac.compare_digest(p.encode(), PASS.encode())
+        if not ok:
+            FAILS[ip] = fails + [time.time()]
+            time.sleep(1)
+            return self._form("Wrong user or password.")
+        FAILS.pop(ip, None)
+        self._send(303, headers=[("Location", "/"), ("Set-Cookie",
+                   "%s=%s; Max-Age=%d; Path=/; HttpOnly; Secure; SameSite=Lax" % (COOKIE, TOKEN, MAXAGE))])
+
+
+ThreadingHTTPServer(("127.0.0.1", 3002), H).serve_forever()
+PYEOF
+chmod 755 "$GATE"
+
+cat > "$GATE_UNIT" <<EOF
+[Unit]
+Description=Login page for the throwaway browser
+After=network.target
+[Service]
+ExecStart=/usr/bin/python3 $GATE
+Restart=always
+[Install]
+WantedBy=multi-user.target
+EOF
+
+cat > "$NGINX_CONF" <<EOF
+map \$http_upgrade \$tb_conn { default upgrade; '' close; }
+server {
+  listen $PORT ssl;
+  listen [::]:$PORT ssl;
+  ssl_certificate $TLS/cert.pem;
+  ssl_certificate_key $TLS/key.pem;
+  client_max_body_size 0;
+
+  location = /tb-login {
+    proxy_pass http://127.0.0.1:3002/;
+    proxy_set_header X-Real-IP \$remote_addr;
+  }
+  location = /tb-check {
+    internal;
+    proxy_pass http://127.0.0.1:3002/check;
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+    proxy_set_header Cookie \$http_cookie;
+  }
+  location / {
+    auth_request /tb-check;
+    error_page 401 = @tb_login;
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade \$http_upgrade;
+    proxy_set_header Connection \$tb_conn;
+    proxy_set_header Host \$host;
+    proxy_buffering off;
+    proxy_read_timeout 86400;
+  }
+  location @tb_login { return 302 /tb-login; }
+}
+EOF
+rm -f /etc/nginx/sites-enabled/default
+nginx -t >/dev/null 2>&1 || die "nginx rejected its config; see: nginx -t"
+systemctl daemon-reload
+systemctl enable --now nginx >/dev/null 2>&1 || true
+systemctl enable browser-login >/dev/null 2>&1
+systemctl restart browser-login
+systemctl reload nginx 2>/dev/null || systemctl restart nginx
 
 # 4. Watchdog: closing the last tab quits Chromium and the screen goes black, so reopen it.
 #    It must start on the window manager's own display; the other one is the raw screen,
@@ -257,12 +417,15 @@ systemctl restart browser-watchdog
 
 # 5. Wait until the page answers
 say "Starting up"
+code=000; page=000
 for _ in $(seq 1 90); do
-  code=$(curl -sk -o /dev/null -w '%{http_code}' "https://127.0.0.1:$PORT/" || true)
-  [ "$code" = 401 ] || [ "$code" = 200 ] && break
+  code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:3000/" || true)
+  page=$(curl -sk -o /dev/null -w '%{http_code}' "https://127.0.0.1:$PORT/tb-login" || true)
+  [ "$code" = 200 ] && [ "$page" = 200 ] && break
   sleep 2
 done
-[ "$code" = 401 ] || [ "$code" = 200 ] || die "the browser did not come up; see: docker logs $NAME"
+[ "$code" = 200 ] || die "the browser did not come up; see: docker logs $NAME"
+[ "$page" = 200 ] || die "the login page did not come up; see: systemctl status browser-login nginx"
 
 # 6. Welcome screen: every login shell shows the URL and login (read fresh, so a new IP shows).
 cat > "$WELCOME" <<EOF
