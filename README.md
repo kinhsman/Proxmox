@@ -66,3 +66,17 @@ Run in the Proxmox host shell. It makes a new Debian LXC (2 cores, 2 GB RAM, 10 
    Forgot the login? Open the LXC's Console in Proxmox: it logs in as root by itself and shows the URL, token and login link.
 
 Already have a Debian LXC? Turn nesting on from the host (`pct set <CTID> --features nesting=1,keyctl=1 && pct reboot <CTID>`), then run the same command inside it as root (`apt-get install -y curl` first on a bare template). Remove it from inside with `bash -c "$(curl -fsSL ...)" -- uninstall`.
+
+# Expand the resource tree automatically
+Opens the whole Proxmox VE tree when the page loads, after you sign in and when you switch views. Groups you collapse stay collapsed. No browser extension needed. Written for Proxmox VE 9.3 (desktop page).
+
+Run in the Proxmox host shell, then reload the Proxmox page:
+   ```
+   bash -c "$(curl -fsSL https://raw.githubusercontent.com/kinhsman/Proxmox/main/scripts/expand-resource-tree.sh)"
+   ```
+   It adds a few lines to `/usr/share/pve-manager/index.html.tpl` and an apt hook that adds them again after updates. No service restart.
+
+   Remove it:
+   ```
+   bash -c "$(curl -fsSL https://raw.githubusercontent.com/kinhsman/Proxmox/main/scripts/expand-resource-tree.sh)" -- uninstall
+   ```
