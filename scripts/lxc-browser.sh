@@ -150,7 +150,7 @@ if command -v pct >/dev/null && [ -d /etc/pve ]; then
   LOGIN=$(pct exec "$CTID" -- cat "$INFO" 2>/dev/null || true)
   L_URL=$(printf '%s\n' "$LOGIN" | sed -n 's/^URL: *//p')
   L_TOKEN=$(printf '%s\n' "$LOGIN" | sed -n 's/^Token: *//p')
-  [ -n "$L_URL" ] && pct set "$CTID" --description "$(printf 'URL: [%s](%s)\n\nToken: `%s`\n\nLogin link: [open](%slb-login?token=%s)\n\nRemove: `pct stop %s && pct destroy %s`\n' \
+  [ -n "$L_URL" ] && pct set "$CTID" --description "$(printf 'URL: <a href="%s" target="_blank">%s</a>\n\nToken: `%s`\n\nLogin link: <a href="%slb-login?token=%s" target="_blank">open</a>\n\nRemove: `pct stop %s && pct destroy %s`\n' \
     "$L_URL" "$L_URL" "$L_TOKEN" "$L_URL" "$L_TOKEN" "$CTID" "$CTID")"
   exit 0
 fi
