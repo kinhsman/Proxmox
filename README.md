@@ -80,3 +80,19 @@ Run in the Proxmox host shell, then reload the Proxmox page:
    ```
    bash -c "$(curl -fsSL https://raw.githubusercontent.com/kinhsman/Proxmox/main/scripts/expand-resource-tree.sh)" -- uninstall
    ```
+
+# Open VM consoles in xterm.js when there is a serial port
+Proxmox always opens a VM's Console tab in noVNC. This checks the VM each time: a serial port means xterm.js, none means noVNC. The top-right Console button and the tree do the same. Containers and the host shell are left alone. Written for Proxmox VE 9.3 (desktop page).
+
+Run in the Proxmox host shell, then reload the Proxmox page. In a cluster, run it on every host whose web page you open:
+   ```
+   bash -c "$(curl -fsSL https://raw.githubusercontent.com/kinhsman/Proxmox/main/scripts/serial-console.sh)"
+   ```
+   It adds a few lines to `/usr/share/pve-manager/index.html.tpl` and an apt hook that adds them again after updates. It also makes xterm.js the default console viewer (a cluster-wide setting). No service restart.
+
+   Give a VM a serial port: `qm set <VMID> --serial0 socket`, then stop and start the VM. The system inside must also use that port, or the console stays blank.
+
+   Remove it (this also puts the old default viewer back):
+   ```
+   bash -c "$(curl -fsSL https://raw.githubusercontent.com/kinhsman/Proxmox/main/scripts/serial-console.sh)" -- uninstall
+   ```
