@@ -121,3 +121,71 @@ if [ "$current" != xtermjs ]; then
     echo "$current" > "$SAVED"
 fi
 echo "Done. Reload the Proxmox page."
+
+# A serial port added to a running VM only starts to exist after Proxmox restarts
+# the VM. Find those VMs on this host and offer to restart them, one by one.
+waiting=()
+for conf in "$ROOT"/etc/pve/qemu-server/*.conf; do
+    [ -f "$conf" ] || continue
+    vmid=$(basename "$conf" .conf)
+    # prints the name when the port is only in the [PENDING] part of the settings
+    name=$(awk '
+        /^\[/ { part = $0; next }
+        part == "" && /^name:/ { name = $2 }
+        part == "" && /^serial[0-3]:/ { live = 1 }
+        part == "[PENDING]" && /^serial[0-3]:/ { pending = 1 }
+        END { if (pending && !live) print (name == "" ? "no name" : name) }
+    ' "$conf")
+    if [ -n "$name" ] && [ "$(qm status "$vmid" 2> /dev/null)" = "status: running" ]; then
+        waiting+=("$vmid $name")
+    fi
+done
+[ ${#waiting[@]} -gt 0 ] || exit 0
+
+echo
+echo "These VMs have a new serial port that needs a restart to work:"
+printf '  %s\n' "${waiting[@]}"
+
+if [ ! -t 0 ]; then
+    echo "Restart each one when it suits you: qm reboot <VMID>"
+    exit 0
+fi
+
+echo "A restart takes the VM offline for a moment. If it is your router, the network drops too."
+echo "For each VM: type now, or the minutes to wait (like 30), or press Enter to skip."
+for vm in "${waiting[@]}"; do
+    vmid=${vm%% *}
+    # its own unit, so it still runs when this shell is closed or loses its connection
+    unit=pve-serial-restart-$vmid
+    echo
+    if systemctl --quiet is-active "$unit.timer"; then
+        echo "VM $vm already has a timed restart. A new answer replaces it, Enter keeps it."
+    fi
+    while :; do
+        read -r -p "Restart VM $vm? [now / minutes / Enter = skip] " answer || answer=
+        if [ "$answer" = now ] || [[ $answer =~ ^0+$ ]]; then
+            systemctl stop "$unit.timer" 2> /dev/null || true
+            echo "Restarting VM $vmid..."
+            if systemd-run --quiet --collect --wait --unit="$unit" /usr/sbin/qm reboot "$vmid"; then
+                echo "VM $vmid restarted."
+            else
+                echo "VM $vmid did not restart. Its log is under Tasks at the bottom of the Proxmox page." >&2
+            fi
+        elif [[ $answer =~ ^[0-9]{1,5}$ ]]; then
+            systemctl stop "$unit.timer" 2> /dev/null || true
+            if systemd-run --quiet --collect --unit="$unit" --on-active="${answer}m" \
+                --timer-property=AccuracySec=1s /usr/sbin/qm reboot "$vmid"; then
+                echo "VM $vmid restarts in $answer minutes. You can close this shell."
+                echo "Cancel it: systemctl stop $unit.timer"
+            else
+                echo "Could not set the timer. Restart it yourself later: qm reboot $vmid" >&2
+            fi
+        elif [ -z "$answer" ]; then
+            echo "Skipped. Restart it any time: qm reboot $vmid"
+        else
+            echo "Type now, a number of minutes, or just press Enter."
+            continue
+        fi
+        break
+    done
+done

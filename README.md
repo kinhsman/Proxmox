@@ -90,7 +90,9 @@ Run in the Proxmox host shell, then reload the Proxmox page. In a cluster, run i
    ```
    It adds a few lines to `/usr/share/pve-manager/index.html.tpl` and an apt hook that adds them again after updates. It also makes xterm.js the default console viewer (a cluster-wide setting). No service restart.
 
-   Give a VM a serial port: `qm set <VMID> --serial0 socket`, then stop and start the VM. The system inside must also use that port, or the console stays blank.
+   Give a VM a serial port: `qm set <VMID> --serial0 socket`. The system inside must also use that port, or the console stays blank.
+
+   A port added to a running VM needs a restart from Proxmox. The script finds those VMs and asks about each one: restart now, after some minutes, or skip. Run it again any time to be asked again. A timed restart is lost if the host itself reboots first.
 
    Remove it (this also puts the old default viewer back):
    ```
