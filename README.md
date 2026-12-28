@@ -49,7 +49,7 @@
 # LXC browser in a Debian LXC
 A full Chromium you open from any other browser, with a web login page that asks for one token (or a login link with the token in it). Handy for testing a site from another network (for example, through a hotel or VPN exit). Closing the last tab reopens Chromium instead of leaving a black screen.
 
-Run in the Proxmox host shell. It makes a new Debian LXC (2 cores, 2 GB RAM, 10 GB disk, DHCP on vmbr0), sets it up, and prints the URL, token and login link:
+Run in the Proxmox host shell. It makes a new Debian LXC (2 cores, up to 4 GB RAM, 10 GB disk, DHCP on vmbr0), sets it up, and prints the URL, token and login link:
    ```
    bash -c "$(curl -fsSL https://raw.githubusercontent.com/kinhsman/Proxmox/main/scripts/lxc-browser.sh)"
    ```

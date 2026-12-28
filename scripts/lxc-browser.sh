@@ -130,7 +130,7 @@ if command -v pct >/dev/null && [ -d /etc/pve ]; then
   fi
 
   say "Making LXC $CTID ($HOST) on $STORE from ${TMPL##*/}"
-  pct create "$CTID" "$TMPL" --hostname "$HOST" --cores 2 --memory 2048 --swap 512 \
+  pct create "$CTID" "$TMPL" --hostname "$HOST" --cores 2 --memory 4096 --swap 512 \
     --rootfs "$STORE:10" --net0 "name=eth0,bridge=$BRIDGE,ip=dhcp" \
     --unprivileged 1 --features nesting=1,keyctl=1 --onboot 0 \
     --description "LXC browser. Remove: pct stop $CTID && pct destroy $CTID" >/dev/null
@@ -254,7 +254,9 @@ if [ "${BROWSER_WIDEVINE:-1}" != 0 ]; then
     say "Skipping Widevine: Google only makes it for 64-bit Intel/AMD Linux"
   else
     say "Getting Widevine from Google Chrome (about 120 MB)"
-    WT=$(mktemp -d)
+    # On disk, not /tmp: Debian 13 keeps /tmp in memory, and unpacking Chrome there can use up the
+    # box's RAM and take the running browser down with it.
+    WT=$(mktemp -d -p /var/tmp)
     if curl -fsSL "$CHROME_DEB" -o "$WT/chrome.deb" && dpkg-deb -x "$WT/chrome.deb" "$WT/x" \
        && [ -f "$WT/x/opt/google/chrome/WidevineCdm/manifest.json" ]; then
       mkdir -p "$DATA"; rm -rf "$WIDEVINE"
