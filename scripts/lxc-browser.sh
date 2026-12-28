@@ -19,6 +19,7 @@
 #   BROWSER_TZ       time zone             (default: this box's)
 #   BROWSER_PORT     HTTPS port            (default: 3001)
 #   BROWSER_WIDEVINE 0 skips Widevine, the DRM piece Netflix, Disney+ and Spotify need (default: 1)
+#   BROWSER_GPU      0 leaves the graphics card alone (default: 1, use an Intel or AMD card if found)
 # Proxmox host only:
 #   BROWSER_CTID     container ID          (default: next free)
 #   BROWSER_HOSTNAME container name        (default: lxc-browser)
@@ -27,6 +28,8 @@
 #
 # An existing LXC needs nesting on. On the Proxmox host:
 #   pct set <CTID> --features nesting=1,keyctl=1 && pct reboot <CTID>
+# To give an existing LXC the graphics card too (then run the script inside it again):
+#   pct set <CTID> --dev0 /dev/dri/renderD128,mode=0666 && pct reboot <CTID>
 set -euo pipefail
 
 SCRIPT_URL=https://raw.githubusercontent.com/kinhsman/Proxmox/main/scripts/lxc-browser.sh
@@ -82,6 +85,19 @@ trap 'exit 130' INT TERM
 
 [ "$(id -u)" = 0 ] || die "run as root"
 
+# The first Intel or AMD graphics card's render node, or nothing. With it the card draws the
+# screen and makes the video, so it is much smoother and lighter on the CPU. Other cards (Nvidia,
+# a VM's virtual one) need drivers this setup does not have, so they are left alone.
+find_gpu() {
+  [ "${BROWSER_GPU:-1}" != 0 ] || return 0
+  local n drv
+  for n in /dev/dri/renderD*; do
+    [ -c "$n" ] || continue
+    drv=$(basename "$(readlink -f "/sys/class/drm/${n##*/}/device/driver" 2>/dev/null)" 2>/dev/null || true)
+    case "$drv" in i915|xe|amdgpu) echo "$n"; return 0 ;; esac
+  done
+}
+
 # ---------------------------------------------------------------------------------------------
 # On a Proxmox host: make the LXC, then run this same script inside it.
 # ---------------------------------------------------------------------------------------------
@@ -118,6 +134,9 @@ if command -v pct >/dev/null && [ -d /etc/pve ]; then
     --rootfs "$STORE:10" --net0 "name=eth0,bridge=$BRIDGE,ip=dhcp" \
     --unprivileged 1 --features nesting=1,keyctl=1 --onboot 0 \
     --description "LXC browser. Remove: pct stop $CTID && pct destroy $CTID" >/dev/null
+  # Share the host's graphics card. An older Proxmox that can not do this carries on without it.
+  GPU=$(find_gpu)
+  [ -z "$GPU" ] || pct set "$CTID" --dev0 "$GPU,mode=0666" >/dev/null 2>&1 || true
   pct start "$CTID"
 
   # A first boot can take minutes on a busy or slow disk, so wait up to 15 and say so.
@@ -143,7 +162,7 @@ if command -v pct >/dev/null && [ -d /etc/pve ]; then
   pct exec "$CTID" -- env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     HOME=/root LANG=C.UTF-8 TERM=xterm \
     BROWSER_TOKEN="${BROWSER_TOKEN:-}" BROWSER_DNS="${BROWSER_DNS:-}" \
-    BROWSER_TZ="$TZ_HOST" BROWSER_PORT="${BROWSER_PORT:-}" BROWSER_WIDEVINE="${BROWSER_WIDEVINE:-}" BROWSER_IN_LXC="$CTID" \
+    BROWSER_TZ="$TZ_HOST" BROWSER_PORT="${BROWSER_PORT:-}" BROWSER_WIDEVINE="${BROWSER_WIDEVINE:-}" BROWSER_GPU="${BROWSER_GPU:-}" BROWSER_IN_LXC="$CTID" \
     bash /root/lxc-browser.sh
 
   # The LXC's Notes (its Summary page) show the URL and login too.
@@ -258,6 +277,14 @@ cat > "$POLICIES/lxc-browser.json" <<'EOF'
 { "RestoreOnStartup": 1 }
 EOF
 
+GPU_ARGS=()
+GRAPHICS="no usable card, drawn by the CPU"
+GPU=$(find_gpu)
+if [ -n "$GPU" ]; then
+  GPU_ARGS=(--device "$GPU" -e DRINODE="$GPU" -e DRI_NODE="$GPU")
+  GRAPHICS="using the graphics card ($GPU)"
+fi
+
 docker stop -t 15 "$NAME" >/dev/null 2>&1 || true
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 docker run -d --name "$NAME" \
@@ -265,6 +292,7 @@ docker run -d --name "$NAME" \
   --security-opt seccomp=unconfined \
   --shm-size 1g \
   "${DNS_ARGS[@]}" \
+  "${GPU_ARGS[@]}" \
   -e TZ="$TZ_NAME" -e PUID=1000 -e PGID=1000 \
   -e TITLE="LXC browser" \
   -e CHROME_CLI="--hide-crash-restore-bubble" \
@@ -519,6 +547,7 @@ cat <<EOF
   URL:         $URL
   Token:       $TOKEN
   Login link:  ${URL}lb-login?token=$TOKEN
+  Graphics:    $GRAPHICS
 
   Your browser will warn about the certificate the first time: click Advanced, then Proceed.
   Saved to $INFO

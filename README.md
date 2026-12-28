@@ -55,6 +55,8 @@ Run in the Proxmox host shell. It makes a new Debian LXC (2 cores, 2 GB RAM, 10 
    ```
    Options: `BROWSER_TOKEN=my-long-token BROWSER_DNS=10.0.0.1 BROWSER_CTID=150 BROWSER_BRIDGE=vmbr1 bash -c "$(curl -fsSL ...)"`
 
+   An Intel or AMD graphics card is used by itself when the server has one: smoother, and far less CPU. Without one it works as before. Skip it with `BROWSER_GPU=0`. A box made earlier needs `pct set <CTID> --dev0 /dev/dri/renderD128,mode=0666 && pct reboot <CTID>` on the host, then the command run again inside it.
+
    Remove it: `pct stop <CTID> && pct destroy <CTID>`
 
    The first run downloads about 1.5 GB.
