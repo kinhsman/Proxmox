@@ -100,3 +100,6 @@ Run in the Proxmox host shell, then reload the Proxmox page. In a cluster, run i
    ```
    bash -c "$(curl -fsSL https://raw.githubusercontent.com/kinhsman/Proxmox/main/scripts/serial-console.sh)" -- uninstall
    ```
+
+# Jump container for a site whose router is a VM
+   https://github.com/kinhsman/Proxmox/blob/main/jump-container.md
