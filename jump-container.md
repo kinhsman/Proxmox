@@ -1,6 +1,21 @@
 # Jump container for a site whose router is a VM
 
-Status: built on one site. Tailscale and Cloudflare sign-ins, and a test of both, are still to do.
+## Install
+
+Run in the Proxmox host shell. It asks everything, shows each step, and changes nothing until you say yes to "Start?":
+
+```
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/kinhsman/Proxmox/main/scripts/jump-container.sh)"
+```
+
+You need a domain on Cloudflare and two tokens. The script says how to get them, never saves them, and you delete them afterwards:
+
+- Tailscale **API access token** (not an auth key), 1 day.
+- Cloudflare API token: Cloudflare Tunnel, Access: Apps and Policies, Access: Organizations, Identity Providers, and Groups, and Zone DNS, all "Edit".
+
+It makes the Cloudflare login lock before it publishes any address, and stops if the lock fails. Running it again reuses the tunnel, lock and addresses, and offers to replace the old container (found by a name ending in `-jump`). Log: `/var/log/jump-container-install.log`. Test: [tests/jump-container-test.sh](tests/jump-container-test.sh).
+
+The rest of this page is how it is built.
 
 ## Why
 

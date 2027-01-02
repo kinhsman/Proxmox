@@ -102,4 +102,8 @@ Run in the Proxmox host shell, then reload the Proxmox page. In a cluster, run i
    ```
 
 # Jump container for a site whose router is a VM
-   https://github.com/kinhsman/Proxmox/blob/main/jump-container.md
+A small always-on container that gets you into the server when the router is broken: Tailscale exit node, a browser terminal and the Proxmox web page behind a Cloudflare email login, and a rule that restarts a stuck router. Run in the Proxmox host shell; it asks everything and shows each step:
+   ```
+   bash -c "$(curl -fsSL https://raw.githubusercontent.com/kinhsman/Proxmox/main/scripts/jump-container.sh)"
+   ```
+   Details: https://github.com/kinhsman/Proxmox/blob/main/jump-container.md
