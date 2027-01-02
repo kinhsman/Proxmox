@@ -162,7 +162,15 @@ say ""
 # ---------- questions ----------
 
 REPLACE=
-old=$(pct list | awk 'NR > 1 && $NF ~ /-jump$/ && !f { print $1, $NF; f = 1 }')
+# an earlier one is known by the note this script puts on it, or by its name
+old=
+while read -r id name; do
+	[ -n "$id" ] || continue
+	if [[ $name == *-jump || $(pct config "$id" </dev/null) == *jump-container.md* ]]; then
+		old="$id $name"
+		break
+	fi
+done <<<"$(pct list | awk 'NR > 1 { print $1, $NF }')"
 defname=$(hostname -s | sed 's/pve$//; s/-*$//')
 defname=${defname:-site}-jump
 if [ -n "$old" ]; then
@@ -511,6 +519,8 @@ cat > /etc/sysctl.d/99-jump.conf <<'SYS'
 net.ipv4.ip_forward=1
 net.ipv6.conf.all.forwarding=1
 net.ipv6.conf.eth0.accept_ra=2
+# without this only root can ping in an unprivileged container
+net.ipv4.ping_group_range=0 65535
 SYS
 sysctl -q -p /etc/sysctl.d/99-jump.conf
 nft -c -f /etc/nftables.conf
@@ -534,12 +544,12 @@ curl -fsSL https://pkgs.tailscale.com/stable/debian/trixie.tailscale-keyring.lis
 curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg -o /usr/share/keyrings/cloudflare-main.gpg
 echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main' > /etc/apt/sources.list.d/cloudflared.list
 apt-get -qq update
-apt-get -qq install -y tailscale cloudflared
+apt-get -qq install -y tailscale cloudflared sudo
 EOF
 }
 
 add_login() {
-	ct useradd --badname -m -s /bin/bash "$LOGIN" || die "Linux will not make the user '$LOGIN'. Use another email."
+	ct useradd --badname -m -s /bin/bash -G sudo "$LOGIN" || die "Linux will not make the user '$LOGIN'. Use another email."
 	printf '%s:%s\n' "$LOGIN" "$PW" | pct exec "$CTID" -- chpasswd
 }
 
@@ -686,7 +696,8 @@ say ""
 say "  Web terminal   https://$TERMH   (user: $LOGIN)"
 [ -z "$PVEH" ] || say "  Proxmox page   https://$PVEH"
 say "  Exit node      pick '$NAME' in Tailscale"
-say "  From the terminal, reach this server with:  ssh root@$HOSTIP"
+say "  In the terminal, be root here:  sudo -i  (same password)"
+say "  Reach this server from it:      ssh root@$HOSTIP"
 if [ -n "$REPLACE" ] && call GET "$TS/tailnet/-/devices" "$TS_TOKEN" &&
 	[ -n "$(j 'next((x.get("id") for x in d.get("devices", []) if x.get("hostname") == a[0] and x.get("nodeId") != a[1]), "")' "$NAME" "$DEV")" ]; then
 	say ""

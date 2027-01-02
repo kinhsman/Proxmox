@@ -56,6 +56,7 @@ stub pct <<'EOF'
 case $1 in
 list) echo 'VMID Status Lock Name'; cat "$T/pctlist" ;;
 status) grep -q "^$2 " "$T/pctlist" && echo 'status: running' || exit 2 ;;
+config) cat "$T/pctconfig.$2" 2>/dev/null ;;
 exec)
 	id=$2; shift 3
 	echo "exec $id $*" >> "$T/host"
@@ -129,7 +130,7 @@ printf 'echo "$@" >> "$T/watchdog"\n' > "$T/wd.sh"
 
 # fresh [line in pct list]
 fresh() {
-	rm -f "$T/umask" "$T/host" "$T/stdin" "$T/calls" "$T/argv" "$T/watchdog" "$T/log" "$T/out" "$T/interfaces".*
+	rm -f "$T/umask" "$T/host" "$T/stdin" "$T/calls" "$T/argv" "$T/watchdog" "$T/log" "$T/out" "$T/interfaces".* "$T/pctconfig".*
 	: > "$T/host"; : > "$T/stdin"; : > "$T/calls"; : > "$T/argv"; : > "$T/watchdog"
 	printf '%s\n' "$1" > "$T/pctlist"
 	printf 'auto lo\niface lo inet loopback\n\nauto vmbr0\niface vmbr0 inet static\n\taddress 10.12.10.10/24\n\nsource /etc/network/interfaces.d/*\n' > "$T/interfaces"
@@ -170,6 +171,10 @@ check "bridge goes before the source line" "$(yes_if test "$(line 'auto vmbr2' "
 check "login name comes from the email" "$(yes_if grep -q 'useradd .*jane\.doe' "$T/stdin" "$T/host")" yes
 check "password goes in on stdin" "$(count '^jane.doe:secretpass1$' "$T/stdin")" 1
 check "firewall is set before any download" "$(yes_if test "$(line 'table inet box' "$T/stdin")" -lt "$(line 'apt-get' "$T/stdin")")" yes
+check "normal users can ping" "$(yes_if grep -q 'net.ipv4.ping_group_range=0 65535' "$T/stdin")" yes
+check "sudo is installed" "$(yes_if grep -qE 'apt-get .*install .*sudo' "$T/stdin")" yes
+check "your login can become root" "$(yes_if grep -q 'useradd .*-G sudo .*jane\.doe' "$T/host")" yes
+check "says how to become root" "$(yes_if grep -q 'sudo -i' "$T/out")" yes
 check "exit node approved" "$(yes_if grep -q 'POST .*/device/nFAKE/routes .*0.0.0.0/0.*::/0' "$T/calls")" yes
 check "key expiry off" "$(yes_if grep -q 'POST .*/device/nFAKE/key .*true' "$T/calls")" yes
 check "lock for both names" "$(count 'POST .*/access/apps ' "$T/calls")" 2
@@ -221,6 +226,14 @@ check "gets as far as Start" "$(yes_if grep -q 'Nothing was changed' "$T/out")" 
 check "keeps it until Start" "$(count 'pct destroy' "$T/host")" 0
 fresh "10003 running n100-jump"; run y "${FRONT[@]}" "${WHO[@]}" "${KEYS[@]}" "" "" y
 check "replaces it under the same number" "$(yes_if test "$(line 'pct destroy 10003' "$T/host")" -lt "$(line 'pct create 10003' "$T/host")")" yes
+
+echo "--- a jump container with another name"
+fresh "10003 running n100-exit-node"; echo 'description: Jump container. See github.com/kinhsman/Proxmox jump-container.md%0A' > "$T/pctconfig.10003"
+run y "${FRONT[@]}" "${WHO[@]}" "${KEYS[@]}" "" "" y
+check "is found and replaced" "$(yes_if grep -q 'pct destroy 10003' "$T/host")" yes
+check "keeps its name" "$(yes_if grep -q 'pct create 10003 .*--hostname n100-exit-node ' "$T/host")" yes
+fresh "10005 running webserver"; run "${FRONT[@]}" "${WHO[@]}" "${KEYS[@]}" "" "" n
+check "another container is not offered" "$(count 'Found a jump container' "$T/out")" 0
 
 echo "$((n-failed))/$n passed"
 [ $failed -eq 0 ]

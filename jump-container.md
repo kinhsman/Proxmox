@@ -13,7 +13,7 @@ You need a domain on Cloudflare and two tokens. The script says how to get them,
 - Tailscale **API access token** (not an auth key), 1 day.
 - Cloudflare API token: Cloudflare Tunnel, Access: Apps and Policies, Access: Organizations, Identity Providers, and Groups, and Zone DNS, all "Edit".
 
-It makes the Cloudflare login lock before it publishes any address, and stops if the lock fails. Running it again reuses the tunnel, lock and addresses, and offers to replace the old container (found by a name ending in `-jump`). Log: `/var/log/jump-container-install.log`. Test: [tests/jump-container-test.sh](tests/jump-container-test.sh).
+It makes the Cloudflare login lock before it publishes any address, and stops if the lock fails. Running it again reuses the tunnel, lock and addresses, and offers to replace the old container (found by the note the script puts on it, or a name ending in `-jump`). Log: `/var/log/jump-container-install.log`. Test: [tests/jump-container-test.sh](tests/jump-container-test.sh).
 
 The rest of this page is how it is built.
 
@@ -60,7 +60,7 @@ If the host already has a recovery address on the modem port, keep it. Use a dif
 - cloudflared with two names:
   - terminal → SSH `localhost:22`, with Cloudflare's browser terminal turned on
   - Proxmox web page → `https://169.254.100.1:8006` (no TLS verify)
-- SSH: no root login, password only for a user you make yourself. The browser terminal wants that user name to match the start of your email (`adduser <name>`).
+- SSH: no root login, password only for a user you make yourself. The browser terminal wants that user name to match the start of your email (`adduser <name>`). That user is in `sudo`, so `sudo -i` with the same password gives root in the container. Anyone who passes the email code and knows the password is root on the box.
 
 ## Web terminal = the backup
 
