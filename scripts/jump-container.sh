@@ -7,6 +7,10 @@
 # broken: Tailscale exit node, a browser terminal (one email code and you are
 # in) and the Proxmox web page behind a Cloudflare email login, and a rule that restarts a stuck router.
 # See ../jump-container.md
+#
+# Already have the box and only want "email code, then you are in"?
+#
+#   bash jump-container.sh signin
 
 set -euo pipefail
 umask 022 # Proxmox cannot unpack a container under a stricter one
@@ -145,6 +149,29 @@ cf() { call "$1" "$CF$2" "$CF_TOKEN" "${3:-}" || die "Cloudflare refused $1 ${2%
 ts() { call "$1" "$TS$2" "$TS_TOKEN" "${3:-}" || die "Tailscale refused $1 $2: $(why) (HTTP $CODE)"; }
 ct() { pct exec "$CTID" -- "$@" </dev/null; }
 
+# After the email code Cloudflare signs a short-lived SSH certificate for that
+# email, so the browser terminal needs no second login. No key stays on the box.
+auto_login() {
+	local ca
+	call GET "$CF/accounts/$ACC/access/apps/$APPID/ca" "$CF_TOKEN" || cf POST "/accounts/$ACC/access/apps/$APPID/ca"
+	ca=$(j '(d.get("result") or {}).get("public_key", "")')
+	[ -n "$ca" ] || die "Cloudflare gave no certificate key."
+	printf '%s\n' "$ca" | pct exec "$CTID" -- sh -c 'cat > /etc/ssh/jump-ca.pub && chmod 644 /etc/ssh/jump-ca.pub &&
+		echo "TrustedUserCAKeys /etc/ssh/jump-ca.pub" > /etc/ssh/sshd_config.d/20-jump-ca.conf && sshd -t && systemctl restart ssh'
+}
+
+# an earlier jump container is known by the note this script puts on it, or by its name
+find_jump() {
+	local id name
+	while read -r id name; do
+		[ -n "$id" ] || continue
+		if [[ $name == *-jump || $(pct config "$id" </dev/null) == *jump-container.md* ]]; then
+			echo "$id $name"
+			break
+		fi
+	done <<<"$(pct list | awk 'NR > 1 { print $1, $NF }')"
+}
+
 # ---------- before asking anything ----------
 
 [ "$(id -u)" = 0 ] || die "Run this as root in the Proxmox host shell."
@@ -154,6 +181,41 @@ for c in pct qm pvesm pveam pvesh python3 curl ip; do
 done
 (umask 077; : >"$LOG")
 
+# ---------- signin: switch it on for a box that is already running ----------
+
+if [ "${1:-}" = signin ]; then
+	old=$(find_jump)
+	[ -n "$old" ] || die "No jump container on this server. Run the installer without 'signin'."
+	CTID=${old%% *} NAME=${old#* }
+	# the account number sits in the box's tunnel token; nothing else is kept from it
+	ACC=$(ct cat /etc/cloudflared/token | python3 -I -c 'import base64, json, sys
+t = sys.stdin.read().strip()
+print(json.loads(base64.b64decode(t + "=" * (-len(t) % 4)))["a"])' 2>/dev/null) ||
+		die "$NAME has no Cloudflare tunnel yet. Run the installer without 'signin'."
+	say "${B}Sign in after the email code, for $NAME${N}"
+	say ""
+	say "${B}Cloudflare token${N} (used now, never saved):"
+	say "  1. Open https://dash.cloudflare.com/profile/api-tokens"
+	say "  2. 'Create Token', then 'Create Custom Token' -> 'Get started'"
+	say "  3. One permission:  Account | Access: Apps and Policies | Edit"
+	say "  4. 'Continue to summary' -> 'Create Token'. Copy it and paste it here"
+	while :; do
+		ask_secret CF_TOKEN "Cloudflare token"
+		call GET "$CF/accounts/$ACC/access/apps?per_page=200" "$CF_TOKEN" && break
+		say "  ${R}Cloudflare did not accept that token${N}: $(why) (HTTP $CODE). Try again."
+	done
+	APPID=$(j 'next((x["id"] for x in d["result"] if x.get("name") == a[0]), "")' "$NAME web terminal")
+	[ -n "$APPID" ] || die "Cloudflare has no login lock named '$NAME web terminal'."
+	TERMH=$(j 'next(x.get("domain", "") for x in d["result"] if x["id"] == a[0])' "$APPID")
+	say ""
+	TOTAL=1
+	step "Signing you in after the email code" auto_login
+	say ""
+	say "${G}${B}All done.${N} Open https://$TERMH in a private window."
+	say "Now delete the token: https://dash.cloudflare.com/profile/api-tokens"
+	exit 0
+fi
+
 say "${B}Jump container setup${N}"
 say "A way into this server when the router is broken. Enter keeps the [value]."
 say "Nothing changes until you answer yes to 'Start?'."
@@ -162,15 +224,7 @@ say ""
 # ---------- questions ----------
 
 REPLACE=
-# an earlier one is known by the note this script puts on it, or by its name
-old=
-while read -r id name; do
-	[ -n "$id" ] || continue
-	if [[ $name == *-jump || $(pct config "$id" </dev/null) == *jump-container.md* ]]; then
-		old="$id $name"
-		break
-	fi
-done <<<"$(pct list | awk 'NR > 1 { print $1, $NF }')"
+old=$(find_jump)
 defname=$(hostname -s | sed 's/pve$//; s/-*$//')
 defname=${defname:-site}-jump
 if [ -n "$old" ]; then
@@ -595,17 +649,6 @@ put_lock() {
 	lock_one "$TERMH" ssh "$NAME web terminal" "$otp"
 	APPID=$(j 'd["result"]["id"]')
 	[ -z "$PVEH" ] || lock_one "$PVEH" self_hosted "$NAME Proxmox page" "$otp"
-}
-
-# After the email code Cloudflare signs a short-lived SSH certificate for that
-# email, so the browser terminal needs no second login. No key stays on the box.
-auto_login() {
-	local ca
-	call GET "$CF/accounts/$ACC/access/apps/$APPID/ca" "$CF_TOKEN" || cf POST "/accounts/$ACC/access/apps/$APPID/ca"
-	ca=$(j '(d.get("result") or {}).get("public_key", "")')
-	[ -n "$ca" ] || die "Cloudflare gave no certificate key."
-	printf '%s\n' "$ca" | pct exec "$CTID" -- sh -c 'cat > /etc/ssh/jump-ca.pub && chmod 644 /etc/ssh/jump-ca.pub &&
-		echo "TrustedUserCAKeys /etc/ssh/jump-ca.pub" > /etc/ssh/sshd_config.d/20-jump-ca.conf && sshd -t && systemctl restart ssh'
 }
 
 point_name() {

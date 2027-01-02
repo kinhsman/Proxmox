@@ -64,6 +64,7 @@ exec)
 	case "$*" in
 	"tailscale status --json") echo '{"Self":{"ID":"nFAKE","Online":true}}' ;;
 	"curl "*) echo 200 ;;
+	"cat /etc/cloudflared/token") cat "$T/cftoken" 2>/dev/null ;;
 	esac ;;
 create) umask >> "$T/umask"; echo "pct $*" >> "$T/host" ;;
 *) echo "pct $*" >> "$T/host" ;;
@@ -117,6 +118,8 @@ if path.endswith('/ca'):
         done({'success': False, 'errors': [{'message': 'no ca'}]}, 404)
     ok({'public_key': 'ecdsa-sha2-nistp256 AAAAFAKECA open-ssh-ca@cloudflareaccess.org'})
 if '/access/apps' in path:
+    if method == 'GET' and os.path.exists(T + '/apps'):
+        ok(json.load(open(T + '/apps')))
     ok([] if method == 'GET' else {'id': 'app1'})
 if path.endswith('/token'):
     ok('SECRETTUNNELTOKEN')
@@ -134,7 +137,7 @@ printf 'echo "$@" >> "$T/watchdog"\n' > "$T/wd.sh"
 
 # fresh [line in pct list]
 fresh() {
-	rm -f "$T/umask" "$T/host" "$T/stdin" "$T/calls" "$T/argv" "$T/watchdog" "$T/log" "$T/out" "$T/interfaces".* "$T/pctconfig".* "$T/hasca"
+	rm -f "$T/umask" "$T/host" "$T/stdin" "$T/calls" "$T/argv" "$T/watchdog" "$T/log" "$T/out" "$T/interfaces".* "$T/pctconfig".* "$T/hasca" "$T/apps" "$T/cftoken"
 	: > "$T/host"; : > "$T/stdin"; : > "$T/calls"; : > "$T/argv"; : > "$T/watchdog"
 	printf '%s\n' "$1" > "$T/pctlist"
 	printf 'auto lo\niface lo inet loopback\n\nauto vmbr0\niface vmbr0 inet static\n\taddress 10.12.10.10/24\n\nsource /etc/network/interfaces.d/*\n' > "$T/interfaces"
@@ -144,7 +147,7 @@ fresh() {
 run() {
 	umask 022
 	printf '%s\n' "$@" | env PATH="$T/bin:$PATH" IFACES="$T/interfaces" SYSNET="$T/sys" \
-		LOG="$T/log" WATCHDOG_SRC="$T/wd.sh" FAIL="$FAIL" bash "$S" > "$T/out" 2>&1
+		LOG="$T/log" WATCHDOG_SRC="$T/wd.sh" FAIL="$FAIL" bash "$S" $MODE > "$T/out" 2>&1
 	rc=$?
 }
 
@@ -247,6 +250,47 @@ fresh ""; touch "$T/hasca"; run "${FRONT[@]}" "${WHO[@]}" "${KEYS[@]}" "" "" y
 check "finishes with the old one" "$rc" 0
 check "does not make a second one" "$(count 'POST .*/ca ' "$T/calls")" 0
 check "the box still gets it" "$(yes_if grep -q 'AAAAFAKECA' "$T/stdin")" yes
+
+# a running box as the installer left it: its tunnel token and its two locks
+running_box() {
+	fresh "10003 running n100-exit-node"
+	echo 'description: Jump container. See github.com/kinhsman/Proxmox jump-container.md%0A' > "$T/pctconfig.10003"
+	printf '{"a":"a1","t":"tun1","s":"SECRETTUNNELSECRET"}' | base64 -w0 > "$T/cftoken"
+	printf '%s' '[{"id":"app8","type":"self_hosted","domain":"pve.example.com","name":"n100-exit-node Proxmox page"},
+		{"id":"app9","type":"ssh","domain":"term.example.com","name":"n100-exit-node web terminal"}]' > "$T/apps"
+}
+MODE=signin
+
+echo "--- signin: only the Cloudflare token"
+running_box; run cfGOOD
+check "finishes on that one answer" "$rc" 0
+check "certificate for the terminal only" "$(count 'POST .*/accounts/a1/access/apps/app9/ca' "$T/calls")" 1
+check "that is the only change at Cloudflare" "$(grep -cE '^(POST|PUT|DELETE)' "$T/calls")" 1
+check "Tailscale is left alone" "$(count 'tailscale' "$T/calls")" 0
+check "the box gets the key" "$(yes_if grep -q 'AAAAFAKECA' "$T/stdin")" yes
+check "ssh is told to trust it" "$(yes_if grep -q 'TrustedUserCAKeys /etc/ssh/jump-ca.pub' "$T/host")" yes
+check "the box is not rebuilt" "$(grep -cE '^pct (create|destroy|stop)' "$T/host")" 0
+check "says where to try it" "$(yes_if grep -q 'https://term.example.com' "$T/out")" yes
+leaks=0
+for secret in cfGOOD SECRETTUNNELSECRET "$(cat "$T/cftoken")"; do
+	grep -q -- "$secret" "$T/out" "$T/log" "$T/argv" "$T/host" && leaks=$((leaks+1))
+done
+check "no secret on screen, in the log or on a command line" "$leaks" 0
+
+echo "--- signin: wrong token first"
+running_box; run cfWRONG cfGOOD
+check "asks again, then finishes" "$rc" 0
+
+echo "--- signin: no terminal lock at Cloudflare"
+running_box; echo '[]' > "$T/apps"; run cfGOOD
+check "stops" "$(yes_if test "$rc" -ne 0)" yes
+check "says what is missing" "$(yes_if grep -q 'n100-exit-node web terminal' "$T/out")" yes
+check "box untouched" "$(count 'jump-ca' "$T/host")" 0
+
+echo "--- signin: no jump container"
+fresh "10005 running webserver"; run cfGOOD
+check "stops and says so" "$(yes_if grep -q 'No jump container' "$T/out")" yes
+MODE=
 
 echo "$((n-failed))/$n passed"
 [ $failed -eq 0 ]
