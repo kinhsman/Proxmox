@@ -60,7 +60,7 @@ If the host already has a recovery address on the modem port, keep it. Use a dif
 - cloudflared with two names:
   - terminal → SSH `localhost:22`, with Cloudflare's browser terminal turned on
   - Proxmox web page → `https://169.254.100.1:8006` (no TLS verify)
-- SSH: no root login, password only for a user you make yourself. The browser terminal wants that user name to match the start of your email (`adduser <name>`). That user is in `sudo`, so `sudo -i` with the same password gives root in the container. Anyone who passes the email code and knows the password is root on the box.
+- SSH: no root login, password only for a user you make yourself. The browser terminal wants that user name to match the start of your email (`adduser <name>`). It signs you in by itself: Cloudflare issues a short-lived SSH certificate for the email that passed the code, and the box trusts that certificate authority (`TrustedUserCAKeys`). Only the public key is on the box. So your email account alone gets a shell; root still needs the password. That user is in `sudo`, so `sudo -i` with the same password gives root in the container. Anyone who passes the email code and knows the password is root on the box.
 
 ## Web terminal = the backup
 

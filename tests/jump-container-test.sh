@@ -112,6 +112,10 @@ if '/dns_records' in path:
     ok([] if method == 'GET' else {'id': 'r1'})
 if '/access/identity_providers' in path:
     ok([] if method == 'GET' else {'id': 'otp1'})
+if path.endswith('/ca'):
+    if method == 'GET' and not os.path.exists(T + '/hasca'):
+        done({'success': False, 'errors': [{'message': 'no ca'}]}, 404)
+    ok({'public_key': 'ecdsa-sha2-nistp256 AAAAFAKECA open-ssh-ca@cloudflareaccess.org'})
 if '/access/apps' in path:
     ok([] if method == 'GET' else {'id': 'app1'})
 if path.endswith('/token'):
@@ -130,7 +134,7 @@ printf 'echo "$@" >> "$T/watchdog"\n' > "$T/wd.sh"
 
 # fresh [line in pct list]
 fresh() {
-	rm -f "$T/umask" "$T/host" "$T/stdin" "$T/calls" "$T/argv" "$T/watchdog" "$T/log" "$T/out" "$T/interfaces".* "$T/pctconfig".*
+	rm -f "$T/umask" "$T/host" "$T/stdin" "$T/calls" "$T/argv" "$T/watchdog" "$T/log" "$T/out" "$T/interfaces".* "$T/pctconfig".* "$T/hasca"
 	: > "$T/host"; : > "$T/stdin"; : > "$T/calls"; : > "$T/argv"; : > "$T/watchdog"
 	printf '%s\n' "$1" > "$T/pctlist"
 	printf 'auto lo\niface lo inet loopback\n\nauto vmbr0\niface vmbr0 inet static\n\taddress 10.12.10.10/24\n\nsource /etc/network/interfaces.d/*\n' > "$T/interfaces"
@@ -175,6 +179,9 @@ check "normal users can ping" "$(yes_if grep -q 'net.ipv4.ping_group_range=0 655
 check "sudo is installed" "$(yes_if grep -qE 'apt-get .*install .*sudo' "$T/stdin")" yes
 check "your login can become root" "$(yes_if grep -q 'useradd .*-G sudo .*jane\.doe' "$T/host")" yes
 check "says how to become root" "$(yes_if grep -q 'sudo -i' "$T/out")" yes
+check "asks Cloudflare for a login certificate, terminal only" "$(count 'POST .*/access/apps/app1/ca' "$T/calls")" 1
+check "the box gets the certificate key" "$(yes_if grep -q 'AAAAFAKECA' "$T/stdin")" yes
+check "ssh is told to trust it" "$(yes_if grep -q 'TrustedUserCAKeys /etc/ssh/jump-ca.pub' "$T/stdin" "$T/host")" yes
 check "exit node approved" "$(yes_if grep -q 'POST .*/device/nFAKE/routes .*0.0.0.0/0.*::/0' "$T/calls")" yes
 check "key expiry off" "$(yes_if grep -q 'POST .*/device/nFAKE/key .*true' "$T/calls")" yes
 check "lock for both names" "$(count 'POST .*/access/apps ' "$T/calls")" 2
@@ -234,6 +241,12 @@ check "is found and replaced" "$(yes_if grep -q 'pct destroy 10003' "$T/host")" 
 check "keeps its name" "$(yes_if grep -q 'pct create 10003 .*--hostname n100-exit-node ' "$T/host")" yes
 fresh "10005 running webserver"; run "${FRONT[@]}" "${WHO[@]}" "${KEYS[@]}" "" "" n
 check "another container is not offered" "$(count 'Found a jump container' "$T/out")" 0
+
+echo "--- a certificate is already there"
+fresh ""; touch "$T/hasca"; run "${FRONT[@]}" "${WHO[@]}" "${KEYS[@]}" "" "" y
+check "finishes with the old one" "$rc" 0
+check "does not make a second one" "$(count 'POST .*/ca ' "$T/calls")" 0
+check "the box still gets it" "$(yes_if grep -q 'AAAAFAKECA' "$T/stdin")" yes
 
 echo "$((n-failed))/$n passed"
 [ $failed -eq 0 ]

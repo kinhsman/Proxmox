@@ -4,8 +4,8 @@
 #   bash -c "$(curl -fsSL https://raw.githubusercontent.com/kinhsman/Proxmox/main/scripts/jump-container.sh)"
 #
 # Makes a small always-on container that gets you in when the router VM is
-# broken: Tailscale exit node, a browser terminal and the Proxmox web page
-# behind a Cloudflare email login, and a rule that restarts a stuck router.
+# broken: Tailscale exit node, a browser terminal (one email code and you are
+# in) and the Proxmox web page behind a Cloudflare email login, and a rule that restarts a stuck router.
 # See ../jump-container.md
 
 set -euo pipefail
@@ -319,7 +319,7 @@ while :; do
 	fi
 done
 while :; do
-	ask_secret PW "Password for the web terminal, 8 or more"
+	ask_secret PW "Password for sudo (root in the box), 8 or more"
 	ask_secret PW2 "Same password again"
 	if [ ${#PW} -lt 8 ]; then say "  Too short."
 	elif [ "$PW" != "$PW2" ]; then say "  They differ."
@@ -593,7 +593,19 @@ put_lock() {
 		otp=$(j 'd["result"]["id"]')
 	fi
 	lock_one "$TERMH" ssh "$NAME web terminal" "$otp"
+	APPID=$(j 'd["result"]["id"]')
 	[ -z "$PVEH" ] || lock_one "$PVEH" self_hosted "$NAME Proxmox page" "$otp"
+}
+
+# After the email code Cloudflare signs a short-lived SSH certificate for that
+# email, so the browser terminal needs no second login. No key stays on the box.
+auto_login() {
+	local ca
+	call GET "$CF/accounts/$ACC/access/apps/$APPID/ca" "$CF_TOKEN" || cf POST "/accounts/$ACC/access/apps/$APPID/ca"
+	ca=$(j '(d.get("result") or {}).get("public_key", "")')
+	[ -n "$ca" ] || die "Cloudflare gave no certificate key."
+	printf '%s\n' "$ca" | pct exec "$CTID" -- sh -c 'cat > /etc/ssh/jump-ca.pub && chmod 644 /etc/ssh/jump-ca.pub &&
+		echo "TrustedUserCAKeys /etc/ssh/jump-ca.pub" > /etc/ssh/sshd_config.d/20-jump-ca.conf && sshd -t && systemctl restart ssh'
 }
 
 point_name() {
@@ -630,7 +642,7 @@ router_rule() {
 }
 
 say ""
-TOTAL=12
+TOTAL=13
 [ -n "$REPLACE" ] && TOTAL=$((TOTAL + 1))
 [ "$ROUTER" = none ] && TOTAL=$((TOTAL - 1))
 DEV=
@@ -644,6 +656,7 @@ step "Adding your login" add_login
 step "Joining Tailscale as exit node" join_tailscale
 step "Creating the Cloudflare tunnel" make_tunnel
 step "Putting the login lock on" put_lock
+step "Signing you in after the email code" auto_login
 step "Publishing the addresses" publish
 step "Connecting the tunnel" connect_tunnel
 [ "$ROUTER" = none ] || step "Router restart rule" router_rule
@@ -693,7 +706,7 @@ say ""
 if [ "$BAD" = 0 ]; then say "${G}${B}All done.${N}"
 else say "${R}${B}Built, but $BAD check(s) failed.${N} Details: $LOG"; fi
 say ""
-say "  Web terminal   https://$TERMH   (user: $LOGIN)"
+say "  Web terminal   https://$TERMH   (email code, then you are in as $LOGIN)"
 [ -z "$PVEH" ] || say "  Proxmox page   https://$PVEH"
 say "  Exit node      pick '$NAME' in Tailscale"
 say "  In the terminal, be root here:  sudo -i  (same password)"
