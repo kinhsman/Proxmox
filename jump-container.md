@@ -1,6 +1,6 @@
 # Jump container for a site whose router is a VM
 
-Status: design. Not built or tested yet.
+Status: built on one site. Tailscale and Cloudflare sign-ins, and a test of both, are still to do.
 
 ## Why
 
@@ -34,17 +34,22 @@ If the host already has a recovery address on the modem port, keep it. Use a dif
 ## The container
 
 - Unprivileged Debian, starts at boot, has `/dev/net/tun`.
-- Card 1 on the modem-side bridge, DHCP. DNS is a public server, never the router.
+- Card 1 on the modem-side bridge, DHCP. DNS comes from the modem, never the router.
 - Card 2 on the private bridge.
 - Firewall:
   - nothing comes in on card 1
   - only traffic from Tailscale is forwarded, and only out card 1
   - nothing is forwarded to the private link
+  - use your own nftables table and never flush, or Tailscale's rules go too. `jump` is a reserved word, so don't name the table that
 - Tailscale as exit node. Do not accept routes or DNS. Turn off key expiry for this machine.
-- Web terminal (ttyd) on `127.0.0.1` only, and it asks for a login.
 - cloudflared with two names:
-  - terminal → `http://localhost:7681`
+  - terminal → SSH `localhost:22`, with Cloudflare's browser terminal turned on
   - Proxmox web page → `https://169.254.100.1:8006` (no TLS verify)
+- SSH: no root login, password only for a user you make yourself. The browser terminal wants that user name to match the start of your email (`adduser <name>`).
+
+## Web terminal = the backup
+
+Tailscale is the normal way in. The web terminal is for when Tailscale is down, so nothing in it may depend on Tailscale.
 
 ## Safety rules
 
@@ -61,6 +66,7 @@ Once a minute, check the internet two ways: through the router (ping from the ho
 | fails 5 times in a row | works | restart the router VM, once |
 | fails | fails | nothing, the provider is down |
 
+- Script: [scripts/router-watchdog.sh](scripts/router-watchdog.sh), test: [tests/router-watchdog-test.sh](tests/router-watchdog-test.sh). Install on the host: `sh router-watchdog.sh install <router vmid> <container id>`.
 - No second restart until the router has worked again.
 - A router VM that is stopped or locked (backup, snapshot) is left alone.
 - Wait 10 minutes after the host boots.
